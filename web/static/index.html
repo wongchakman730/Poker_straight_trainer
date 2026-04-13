@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Poker Double Gutshot Trainer</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Courier New', monospace; background: #1a1a2e; color: #e0e0e0; padding: 20px; max-width: 700px; margin: 0 auto; }
+h1 { text-align: center; color: #00d4ff; margin-bottom: 20px; font-size: 1.4em; }
+.board { text-align: center; margin: 20px 0; font-size: 1.6em; letter-spacing: 4px; }
+.card { display: inline-block; background: #fff; color: #000; border-radius: 6px; padding: 6px 10px; margin: 0 4px; font-weight: bold; min-width: 44px; text-align: center; }
+.card.h, .card.d { color: #e74c3c; }
+.card.s, .card.c { color: #222; }
+.menu { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0; }
+.menu h3 { grid-column: 1 / -1; color: #00d4ff; font-size: 0.95em; margin-top: 8px; }
+button { background: #16213e; color: #e0e0e0; border: 1px solid #0f3460; padding: 10px; border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 0.9em; }
+button:hover { background: #0f3460; }
+input[type="text"] { width: 100%; padding: 10px; font-family: inherit; font-size: 1em; background: #16213e; color: #e0e0e0; border: 1px solid #0f3460; border-radius: 4px; margin: 8px 0; }
+.results { margin-top: 16px; }
+.correct { color: #2ecc71; }
+.wrong { color: #e74c3c; }
+.missed { color: #f39c12; }
+.explanation { background: #16213e; padding: 12px; border-radius: 4px; margin: 8px 0; font-size: 0.9em; line-height: 1.6; }
+#quiz, #results-section { display: none; }
+.actions { display: flex; gap: 8px; margin-top: 12px; }
+.actions button { flex: 1; }
+</style>
+</head>
+<body>
+<h1>Poker Straight Draw Trainer</h1>
+
+<div id="menu-section">
+<div class="menu">
+  <h3>Double Gutshot</h3>
+  <button onclick="start(3,'dgs',true)">Flop — guaranteed</button>
+  <button onclick="start(3,'dgs',false)">Flop — random</button>
+  <button onclick="start(4,'dgs',true)">Turn — guaranteed</button>
+  <button onclick="start(4,'dgs',false)">Turn — random</button>
+  <h3>Open-Ended Straight Draw</h3>
+  <button onclick="start(3,'oesd',true)">Flop — guaranteed</button>
+  <button onclick="start(3,'oesd',false)">Flop — random</button>
+  <button onclick="start(4,'oesd',true)">Turn — guaranteed</button>
+  <button onclick="start(4,'oesd',false)">Turn — random</button>
+  <h3>OESD + Double Gutshot</h3>
+  <button onclick="start(3,'both',true)">Flop — guaranteed</button>
+  <button onclick="start(3,'both',false)">Flop — random</button>
+  <button onclick="start(4,'both',true)">Turn — guaranteed</button>
+  <button onclick="start(4,'both',false)">Turn — random</button>
+</div>
+</div>
+
+<div id="quiz">
+<div class="board" id="board-display"></div>
+<p>Enter draw rank pairs (e.g. <b>57, T7</b>) or <b>none</b>:</p>
+<input type="text" id="answer-input" placeholder="e.g. 67, AJ" autofocus>
+<div class="actions">
+  <button onclick="checkAnswer()">Submit</button>
+  <button onclick="checkAnswer(true)">Reveal</button>
+  <button onclick="showMenu()">Back</button>
+</div>
+</div>
+
+<div id="results-section">
+<div class="results" id="results"></div>
+<div class="actions">
+  <button onclick="nextRound()">Next Board</button>
+  <button onclick="showMenu()">Menu</button>
+</div>
+</div>
+
+<script>
+const RANKS = 'A23456789TJQK';
+const SUITS = 'shdc';
+const RV = Object.fromEntries([...RANKS].map((r,i) => [r,i]));
+const ORDER = 'A23456789TJQKA';
+const STRAIGHTS = [];
+for (let i = 0; i < 10; i++) STRAIGHTS.push([...ORDER.slice(i, i+5)]);
+
+let currentBoard, currentN, currentType, currentGuaranteed, correctData;
+
+function shuffle(a) { for (let i = a.length-1; i > 0; i--) { const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]] = [a[j],a[i]]; } return a; }
+
+function fullDeck() {
+  const d = [];
+  for (const r of RANKS) for (const s of SUITS) d.push({r, s});
+  return d;
+}
+
+function remaining(board) {
+  const used = new Set(board.map(c => c.r+c.s));
+  return fullDeck().filter(c => !used.has(c.r+c.s));
+}
+
+function combinations2(arr) {
+  const res = [];
+  for (let i = 0; i < arr.length; i++)
+    for (let j = i+1; j < arr.length; j++)
+      res.push([arr[i], arr[j]]);
+  return res;
+}
+
+function findGutshots(boardR, holeR) {
+  const all = new Set([...boardR, ...holeR]);
+  const res = [];
+  for (const seq of STRAIGHTS) {
+    const seqSet = new Set(seq);
+    const missing = seq.filter(r => !all.has(r));
+    if (missing.length !== 1) continue;
+    const gap = missing[0], idx = seq.indexOf(gap);
+    if (idx === 0 || idx === 4) continue;
+    if (![...holeR].some(r => seqSet.has(r))) continue;
+    res.push({seq, gap});
+  }
+  return res;
+}
+
+function findOesds(boardR, holeR) {
+  const all = new Set([...boardR, ...holeR]);
+  const res = [];
+  for (const seq of STRAIGHTS) {
+    const seqSet = new Set(seq);
+    const missing = seq.filter(r => !all.has(r));
+    if (missing.length !== 1) continue;
+    const gap = missing[0], idx = seq.indexOf(gap);
+    if (idx !== 0 && idx !== 4) continue;
+    if (![...holeR].some(r => seqSet.has(r))) continue;
+    res.push({seq, gap});
+  }
+  return res;
+}
+
+function isDGS(boardR, holeR) {
+  const gs = findGutshots(boardR, holeR);
+  if (gs.length < 2) return [false, []];
+  const gaps = new Set(gs.map(g => g.gap));
+  return gaps.size >= 2 ? [true, gs] : [false, []];
+}
+
+function isOESD(boardR, holeR) {
+  const os = findOesds(boardR, holeR);
+  if (os.length < 2) return [false, []];
+  const gaps = new Set(os.map(g => g.gap));
+  return gaps.size >= 2 ? [true, os] : [false, []];
+}
+
+function findCombos(board, type) {
+  const boardR = new Set(board.map(c => c.r));
+  const deck = remaining(board);
+  const results = {};
+  for (const [c1, c2] of combinations2(deck)) {
+    const holeR = new Set([c1.r, c2.r]);
+    let dgsHit = false, dgsDraws = [], oesdHit = false, oesdDraws = [];
+    if (type === 'dgs' || type === 'both') [dgsHit, dgsDraws] = isDGS(boardR, holeR);
+    if (type === 'oesd' || type === 'both') [oesdHit, oesdDraws] = isOESD(boardR, holeR);
+    if (!dgsHit && !oesdHit) continue;
+    const rp = [c1.r, c2.r].sort((a,b) => RV[a]-RV[b]).join('');
+    if (!results[rp]) results[rp] = {count: 0, label: '', draws: []};
+    results[rp].count++;
+    if (results[rp].draws.length === 0) {
+      if (dgsHit && oesdHit) { results[rp].label = 'DGS + OESD'; results[rp].draws = [...dgsDraws, ...oesdDraws]; }
+      else if (dgsHit) { results[rp].label = 'DGS'; results[rp].draws = dgsDraws; }
+      else { results[rp].label = 'OESD'; results[rp].draws = oesdDraws; }
+    }
+  }
+  return results;
+}
+
+function randomBoard(n) { return shuffle(fullDeck()).slice(0, n); }
+
+function guaranteedBoard(n, type) {
+  for (let i = 0; i < 2000; i++) {
+    const b = randomBoard(n);
+    if (Object.keys(findCombos(b, type)).length > 0) return b;
+  }
+  return randomBoard(n);
+}
+
+function cardHTML(c) {
+  return `<span class="card ${c.s}">${c.r}${c.s}</span>`;
+}
+
+function sortedPairs(obj) {
+  return Object.keys(obj).sort((a,b) => {
+    const d = RV[a[0]] - RV[b[0]];
+    return d !== 0 ? d : RV[a[1]] - RV[b[1]];
+  });
+}
+
+function parseInput(s) {
+  s = s.trim().toUpperCase();
+  if (s === 'NONE' || s === '0' || s === '') return new Set();
+  const pairs = new Set();
+  for (const t of s.replace(/,/g, ' ').split(/\s+/)) {
+    if (t.length === 2 && RANKS.includes(t[0]) && RANKS.includes(t[1])) {
+      pairs.add([...t].sort((a,b) => RV[a]-RV[b]).join(''));
+    }
+  }
+  return pairs;
+}
+
+const LABELS = {dgs: 'Double Gutshot', oesd: 'Open-Ended Straight Draw', both: 'OESD + Double Gutshot'};
+
+function start(n, type, guaranteed) {
+  currentN = n; currentType = type; currentGuaranteed = guaranteed;
+  nextRound();
+}
+
+function nextRound() {
+  currentBoard = currentGuaranteed ? guaranteedBoard(currentN, currentType) : randomBoard(currentN);
+  correctData = findCombos(currentBoard, currentType);
+  document.getElementById('menu-section').style.display = 'none';
+  document.getElementById('results-section').style.display = 'none';
+  document.getElementById('quiz').style.display = 'block';
+  document.getElementById('board-display').innerHTML = currentBoard.map(cardHTML).join(' ');
+  const inp = document.getElementById('answer-input');
+  inp.value = '';
+  inp.focus();
+}
+
+function showMenu() {
+  document.getElementById('menu-section').style.display = 'block';
+  document.getElementById('quiz').style.display = 'none';
+  document.getElementById('results-section').style.display = 'none';
+}
+
+function checkAnswer(reveal) {
+  const userPairs = reveal ? new Set() : parseInput(document.getElementById('answer-input').value);
+  const correctPairs = new Set(Object.keys(correctData));
+  const got = new Set([...userPairs].filter(x => correctPairs.has(x)));
+  const missed = new Set([...correctPairs].filter(x => !userPairs.has(x)));
+  const wrong = new Set([...userPairs].filter(x => !correctPairs.has(x)));
+
+  let html = `<div class="board" style="margin-bottom:12px">${currentBoard.map(cardHTML).join(' ')}</div>`;
+  html += `<p><b>${LABELS[currentType]}</b> — Total: ${correctPairs.size}</p>`;
+
+  if (!reveal) {
+    if (got.size) {
+      html += `<p class="correct">✓ Correct (${got.size}):</p>`;
+      for (const rp of sortedPairs(Object.fromEntries([...got].map(k=>[k,1])))) html += `<p class="correct">&nbsp;&nbsp;${rp} (${correctData[rp].label})</p>`;
+    }
+    if (wrong.size) {
+      html += `<p class="wrong">✗ Wrong (${wrong.size}):</p>`;
+      for (const rp of [...wrong].sort()) html += `<p class="wrong">&nbsp;&nbsp;${rp}</p>`;
+    }
+    if (missed.size) {
+      html += `<p class="missed">✗ Missed (${missed.size}):</p>`;
+      for (const rp of sortedPairs(Object.fromEntries([...missed].map(k=>[k,1])))) html += `<p class="missed">&nbsp;&nbsp;${rp} (${correctData[rp].label})</p>`;
+    }
+    if (!got.size && !missed.size) html += `<p class="correct">✓ Correct! No draws on this board.</p>`;
+  }
+
+  if (Object.keys(correctData).length) {
+    html += `<h3 style="margin-top:12px;color:#00d4ff;">Explanations</h3>`;
+    for (const rp of sortedPairs(correctData)) {
+      const info = correctData[rp];
+      let ex = `<div class="explanation"><b>${rp}</b> (${info.label}) — ${info.count} suited combos`;
+      const seen = new Set();
+      for (const {seq, gap} of info.draws) {
+        const key = seq.join('')+gap;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        ex += `<br>&nbsp;&nbsp;Needs [${gap}] to complete ${seq.join('-')}`;
+      }
+      ex += '</div>';
+      html += ex;
+    }
+  }
+
+  document.getElementById('quiz').style.display = 'none';
+  document.getElementById('results-section').style.display = 'block';
+  document.getElementById('results').innerHTML = html;
+}
+
+document.getElementById('answer-input').addEventListener('keydown', e => { if (e.key === 'Enter') checkAnswer(); });
+</script>
+</body>
+</html>
